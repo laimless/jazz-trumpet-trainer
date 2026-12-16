@@ -25,8 +25,21 @@ import {
   getStatsSummary,
   loadDailyProgress,
   recordDailyProgress,
+  recordCourseCompleted,
   getDailySummary,
 } from './storage.js';
+import {
+  getLicksForProgression,
+  getLickById,
+  resolveLickForProgression,
+  isCallBar,
+  getResponseHintSummary,
+} from './licks.js';
+import {
+  STYLE_ORDER,
+  getBackingStyleMeta,
+  buildDailyCourse,
+} from './course.js';
 
 const KB_ACCIDENTALS = [
   { wpc: 1, slotClass: 'kb-acc-slot-1' },
@@ -104,6 +117,18 @@ const appState = {
     tapsTotal: 0,
     tapsHit: 0,
     loopTaps: 0,
+    activeLickNote: null,
+    responseTaps: 0,
+    responseTurnsCompleted: 0,
+  },
+
+  // Daily 3-minute course state
+  course: {
+    active: false,
+    plan: null,
+    stageIndex: 0,
+    completedStages: 0,
+    savedState: null,
   },
 
   feedback: {
@@ -125,6 +150,9 @@ const dom = {
   muteLabel: null,
   btnDailyGoal: null,
   dailyGoalText: null,
+  btnDailyCourse: null,
+  coursePillText: null,
+  courseBanner: null,
 };
 
 function clearPendingTimers() {
@@ -179,12 +207,17 @@ function setFeedback(text, tone = 'neutral') {
 }
 
 function updateDailyGoalPill() {
-  if (!dom.btnDailyGoal || !dom.dailyGoalText) return;
   const summary = getDailySummary(appState.daily, appState.settings.dailyGoal);
-  dom.btnDailyGoal.classList.toggle('is-complete', summary.goalReached);
-  dom.dailyGoalText.textContent = summary.goalReached
-    ? `${summary.todayCount}/${summary.dailyGoal} 達成!`
-    : `${summary.todayCount}/${summary.dailyGoal}`;
+  if (dom.btnDailyGoal && dom.dailyGoalText) {
+    dom.btnDailyGoal.classList.toggle('is-complete', summary.goalReached);
+    dom.dailyGoalText.textContent = summary.goalReached
+      ? `${summary.todayCount}/${summary.dailyGoal} 達成!`
+      : `${summary.todayCount}/${summary.dailyGoal}`;
+  }
+  if (dom.btnDailyCourse && dom.coursePillText) {
+    dom.btnDailyCourse.classList.toggle('is-done', summary.courseCompletedToday);
+    dom.coursePillText.textContent = summary.courseCompletedToday ? '✓ 3分' : '3分';
+  }
 }
 
 function addDailyPracticePoints(points = 1) {
@@ -227,12 +260,44 @@ function updateStaffBox(notes, emptyText) {
 function syncAudioSettings() {
   audioEngine.setMuted(appState.settings.muted);
   audioEngine.setBackingEnabled(appState.settings.backingEnabled);
+  audioEngine.setBackingParts({
+    piano: appState.settings.backingPiano,
+    bass: appState.settings.backingBass,
+    drums: appState.settings.backingDrums,
+  });
+  audioEngine.setLoopStyle(appState.settings.step4Style);
+  audioEngine.setLoopCompVariation(appState.settings.step4CompVariation);
 
   if (dom.btnMute && dom.muteIcon && dom.muteLabel) {
     dom.btnMute.classList.toggle('is-muted', appState.settings.muted);
     dom.muteIcon.textContent = appState.settings.muted ? '🔇' : '🔊';
     dom.muteLabel.textContent = appState.settings.muted ? '無音' : '音ON';
   }
+}
+
+function getEffectiveQuizLength() {
+  if (appState.course.active && appState.course.plan) {
+    const stage = appState.course.plan.stages[appState.course.stageIndex];
+    if (stage && typeof stage.count === 'number') return stage.count;
+  }
+  return appState.settings.quizLength;
+}
+
+function getSelectedLickIdForProg(progId) {
+  const map = appState.settings.step4LickByProg || {};
+  const list = getLicksForProgression(progId);
+  const chosen = map[progId];
+  if (chosen && list.some((l) => l.id === chosen)) return chosen;
+  return list[0] ? list[0].id : null;
+}
+
+function getStep4ResolvedLick(prog) {
+  const lickId = getSelectedLickIdForProg(prog.id);
+  return resolveLickForProgression(prog, lickId, appState.settings.octaveOffset);
+}
+
+function getActiveBackingPartCount() {
+  return ['backingPiano', 'backingBass', 'backingDrums'].filter((k) => appState.settings[k]).length;
 }
 
 function getCurrentStepChord() {
@@ -312,9 +377,14 @@ function updateStep3PromptFeedback() {
   }
 }
 
-function switchStep(newStep, forceRestart = false) {
+function switchStep(newStep, forceRestart = false, fromCourse = false) {
   const stepNum = Number(newStep);
   if (stepNum === appState.step && !forceRestart) return;
+
+  if (!fromCourse && appState.course.active) {
+    appState.course.active = false;
+    restorePreCourseState();
+  }
 
   // Cleanly stop active playback from other steps
   audioEngine.stopArpeggio();
@@ -352,9 +422,19 @@ function switchStep(newStep, forceRestart = false) {
     appState.step4.tapsTotal = 0;
     appState.step4.tapsHit = 0;
     appState.step4.loopTaps = 0;
+    appState.step4.activeLickNote = null;
+    appState.step4.responseTaps = 0;
+    appState.step4.responseTurnsCompleted = 0;
     appState.activeNoteForStaff = null;
     updateValveDisplay([], '', '');
-    setFeedback('「再生」を押して、カウントインのあとコードに合う音を鳴らしてみよう', 'info');
+    const mode = appState.settings.step4Mode;
+    if (mode === 'lick') {
+      setFeedback('「再生」を押すと、お手本フレーズをB♭運指＆譜面付きで聴けます', 'info');
+    } else if (mode === 'trading') {
+      setFeedback('「再生」で2小節ごとにお手本と掛け合い（コール＆レスポンス）ができます', 'info');
+    } else {
+      setFeedback('「再生」を押して、カウントインのあとコードに合う音を鳴らしてみよう', 'info');
+    }
   }
 
   renderAll();
@@ -366,10 +446,14 @@ function stopStep4Loop() {
   appState.step4.phase = 'play';
   appState.step4.countInBeat = 0;
   appState.step4.beatIndex = 0;
+  appState.step4.activeLickNote = null;
 }
 
 function startStep4Loop() {
   const prog = getProgressionById(appState.settings.step4ProgressionId);
+  const lickPlan = getStep4ResolvedLick(prog);
+  const lickMode = appState.settings.step4Mode;
+
   appState.step4.playing = true;
   appState.step4.phase = appState.settings.step4CountIn ? 'count-in' : 'play';
   appState.step4.countInBeat = 0;
@@ -379,20 +463,40 @@ function startStep4Loop() {
   appState.step4.tapsTotal = 0;
   appState.step4.tapsHit = 0;
   appState.step4.loopTaps = 0;
+  appState.step4.activeLickNote = null;
+  appState.step4.responseTaps = 0;
+  appState.step4.responseTurnsCompleted = 0;
 
   audioEngine.startLoop({
     progression: prog,
     bpm: appState.settings.step4Bpm,
     countIn: appState.settings.step4CountIn,
-    swingMode: appState.settings.step4Swing,
+    style: appState.settings.step4Style,
+    compVariation: appState.settings.step4CompVariation,
+    backingParts: {
+      piano: appState.settings.backingPiano,
+      bass: appState.settings.backingBass,
+      drums: appState.settings.backingDrums,
+    },
+    lickPlan,
+    lickMode,
     onTick: ({ phase, countInBeat, barIndex, beatIndex, loopCount }) => {
       const prevPhase = appState.step4.phase;
       const prevBar = appState.step4.barIndex;
       const prevLoop = appState.step4.loopCount;
 
-      if (loopCount > prevLoop && appState.step4.loopTaps > 0) {
-        appState.step4.loopTaps = 0;
-        addDailyPracticePoints(2);
+      if (loopCount > prevLoop) {
+        if (appState.step4.loopTaps > 0 || appState.settings.step4Mode === 'lick') {
+          appState.step4.loopTaps = 0;
+          addDailyPracticePoints(2);
+        }
+        if (appState.course.active && appState.course.plan) {
+          const stage = appState.course.plan.stages[appState.course.stageIndex];
+          if (stage && stage.step === 4 && loopCount > stage.targetLoops) {
+            completeDailyCourse();
+            return;
+          }
+        }
       }
 
       appState.step4.phase = phase;
@@ -413,24 +517,66 @@ function startStep4Loop() {
         return;
       }
 
-      if (prevPhase === 'count-in') {
-        setFeedback('スタート！コードに合う音（ゴールド＝ルート、青＝3・7度）を吹いてみよう', 'info');
-        renderStep4LiveState();
-        return;
+      const barChanged = prevPhase === 'count-in' || prevBar !== barIndex;
+      if (barChanged) {
+        appState.step4.activeLickNote = null;
+        if (appState.settings.step4Mode === 'trading') {
+          if (prevPhase === 'play' && !isCallBar(prevBar) && isCallBar(barIndex) && appState.step4.responseTaps > 0) {
+            appState.step4.responseTurnsCompleted += 1;
+            appState.step4.responseTaps = 0;
+          }
+          if (isCallBar(barIndex)) {
+            setFeedback(`👂 お手本ターン（${barIndex + 1}小節目）よく聴いてマネしよう`, 'info');
+          } else {
+            const curChord = getCurrentStepChord();
+            const currentLick = getStep4ResolvedLick(prog);
+            setFeedback(`🎺 あなたの番！ ${getResponseHintSummary(currentLick, barIndex, curChord)}`, 'success');
+          }
+        } else if (prevPhase === 'count-in') {
+          if (appState.settings.step4Mode === 'lick') {
+            setFeedback(`🎺 お手本「${lickPlan.name}」再生中！運指と譜面を追いかけよう`, 'info');
+          } else {
+            setFeedback('スタート！コードに合う音（ゴールド＝ルート、青＝3・7度）を吹いてみよう', 'info');
+          }
+        }
       }
 
-      const barChanged = prevBar !== barIndex;
-      // On beats 3 & 4 (beatIndex 2 & 3), refresh pad to show "次" guide-tone anticipation
       const anticipationChanged =
         appState.settings.step4GuideTones && (beatIndex === 2 || beatIndex === 0);
 
       if (barChanged || (barIndex === 0 && beatIndex === 0)) {
         renderStep4LiveState();
+        if (appState.course.active) renderCourseBanner();
       } else if (anticipationChanged) {
         renderTrumpetPad();
         updateStep4BeatDots();
       } else {
         updateStep4BeatDots();
+      }
+    },
+    onLickNote: (note) => {
+      if (appState.step !== 4 || !appState.step4.playing) return;
+      const beatMs = 60000 / Math.max(45, appState.settings.step4Bpm);
+      const flashMs = Math.max(180, Math.min(480, Math.round((note.durBeats || 0.8) * beatMs)));
+
+      appState.step4.activeLickNote = {
+        writtenPc: note.writtenPc,
+        writtenSpelling: note.writtenSpelling,
+        octaveOffset: note.noteOctaveOffset,
+        isRoot: false,
+        isGuideTone: false,
+        isActive: true,
+        label: note.solfege,
+      };
+
+      updateValveDisplay(note.valves, note.solfege, note.fingering);
+      flashPad(note.writtenPc, 'flash-lick', flashMs);
+      setFeedback(
+        `🎺 お手本：${note.solfege} (${note.fingering})${note.tag ? ` [${note.tag}]` : ''}`,
+        'info',
+      );
+      if (appState.settings.showStaff) {
+        updateStaffBox([appState.step4.activeLickNote]);
       }
     },
   });
@@ -467,7 +613,7 @@ function flashPad(writtenPc, className, durationMs = 280) {
   const prev = appState.flashTimers.get(writtenPc);
   if (prev) window.clearTimeout(prev);
 
-  pad.classList.remove('flash-correct', 'flash-wrong');
+  pad.classList.remove('flash-correct', 'flash-wrong', 'flash-lick');
   pad.classList.add(className);
   const tid = window.setTimeout(() => {
     pad.classList.remove(className);
@@ -594,7 +740,7 @@ function renderModeSubbar() {
   }
 
   if (appState.step === 2 || appState.step === 3) {
-    const qLen = appState.settings.quizLength;
+    const qLen = getEffectiveQuizLength();
     const isEndless = qLen === 0;
     const pct = isEndless
       ? Math.min(100, (appState.quiz.answeredCount % 10) * 10)
@@ -696,34 +842,80 @@ function renderModeSubbar() {
   }
 
   // Step 4 controls
+  const prog = getProgressionById(appState.settings.step4ProgressionId);
   const progOptions = PROGRESSIONS.map(
     (p) =>
       `<option value="${p.id}" ${p.id === appState.settings.step4ProgressionId ? 'selected' : ''}>${p.name}</option>`,
   ).join('');
 
+  const licks = getLicksForProgression(prog.id);
+  const selectedLickId = getSelectedLickIdForProg(prog.id);
+  const lickOptions = licks
+    .map(
+      (l) =>
+        `<option value="${l.id}" ${l.id === selectedLickId ? 'selected' : ''}>${l.name}</option>`,
+    )
+    .join('');
+
+  const mode = appState.settings.step4Mode;
   const playLabel = appState.step4.playing ? '⏹ 停止' : '▶ 再生';
   const playClass = appState.step4.playing ? 'btn btn-danger' : 'btn btn-primary';
+  const styleMeta = getBackingStyleMeta(appState.settings.step4Style);
+  const activeParts = getActiveBackingPartCount();
+  const mixerLabel = activeParts < 3 ? `🎛 伴奏(${activeParts}/3)` : '🎛 伴奏';
+  const mixerClass = activeParts < 3 ? 'btn btn-xs btn-weak' : 'btn btn-xs btn-sky';
   const guideClass = appState.settings.step4Guide ? 'btn btn-xs btn-emerald' : 'btn btn-xs';
   const gtClass = appState.settings.step4GuideTones ? 'btn btn-xs btn-sky' : 'btn btn-xs';
-  const swingClass = appState.settings.step4Swing ? 'btn btn-xs btn-primary' : 'btn btn-xs';
-  const countInClass = appState.settings.step4CountIn ? 'btn btn-xs btn-sky' : 'btn btn-xs';
+
+  const lickSelectHtml =
+    mode !== 'jam'
+      ? `<select id="lick-select" class="lick-select" aria-label="お手本リックを選択">${lickOptions}</select>`
+      : '';
 
   dom.modeSubbar.innerHTML = `
+    <div class="pill-group" role="group" aria-label="Step 4練習モード">
+      <button class="pill-btn ${mode === 'jam' ? 'active' : ''}" data-s4-mode="jam" type="button">自由ジャム</button>
+      <button class="pill-btn ${mode === 'lick' ? 'active' : ''}" data-s4-mode="lick" type="button">🎺 お手本リック</button>
+      <button class="pill-btn ${mode === 'trading' ? 'active' : ''}" data-s4-mode="trading" type="button">🎤 2小節交換</button>
+    </div>
     <div class="subbar-row">
       <select id="prog-select" class="prog-select" aria-label="コード進行を選択">${progOptions}</select>
       <button id="btn-step4-toggle" class="${playClass}" type="button">${playLabel}</button>
     </div>
-    <div class="tempo-row">
-      <span>テンポ <strong id="bpm-val">${appState.settings.step4Bpm}</strong></span>
-      <input id="tempo-slider" class="tempo-slider" type="range" min="50" max="130" step="2" value="${appState.settings.step4Bpm}" />
+    <div class="step4-tempo-lick-row">
+      <div class="tempo-row">
+        <span>テンポ <strong id="bpm-val">${appState.settings.step4Bpm}</strong></span>
+        <input id="tempo-slider" class="tempo-slider" type="range" min="50" max="130" step="2" value="${appState.settings.step4Bpm}" />
+      </div>
+      ${lickSelectHtml}
     </div>
     <div class="step4-toggles-row">
+      <button id="btn-step4-style" class="btn btn-xs btn-primary" type="button">${styleMeta.icon} ${styleMeta.shortLabel}</button>
+      <button id="btn-step4-mixer" class="${mixerClass}" type="button">${mixerLabel}</button>
       <button id="btn-step4-guide" class="${guideClass}" type="button">ガイド${appState.settings.step4Guide ? 'ON' : 'OFF'}</button>
       <button id="btn-step4-gt" class="${gtClass}" type="button">3・7連結${appState.settings.step4GuideTones ? 'ON' : 'OFF'}</button>
-      <button id="btn-step4-swing" class="${swingClass}" type="button">${appState.settings.step4Swing ? '🎷 スイング' : 'シンプル'}</button>
-      <button id="btn-step4-countin" class="${countInClass}" type="button">4拍前奏${appState.settings.step4CountIn ? 'ON' : 'OFF'}</button>
     </div>
   `;
+
+  dom.modeSubbar.querySelectorAll('[data-s4-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.s4Mode;
+      appState.settings.step4Mode = nextMode;
+      saveSettings(appState.settings);
+      const currentProg = getProgressionById(appState.settings.step4ProgressionId);
+      const nextLickPlan = getStep4ResolvedLick(currentProg);
+      audioEngine.setLoopLickConfig({ lickPlan: nextLickPlan, lickMode: nextMode });
+      if (nextMode === 'jam') {
+        appState.step4.activeLickNote = null;
+        setFeedback('自由ジャムモード：コードトーンと3・7連結を意識して吹いてみよう', 'info');
+      } else if (nextMode === 'lick') {
+        setFeedback(`お手本「${nextLickPlan.name}」：${nextLickPlan.tip}`, 'info');
+      } else {
+        setFeedback('2小節コール＆レスポンス：お手本2小節 → あなたの番2小節！', 'info');
+      }
+      renderAll();
+    });
+  });
 
   document.getElementById('prog-select')?.addEventListener('change', (e) => {
     const wasPlaying = appState.step4.playing;
@@ -732,11 +924,29 @@ function renderModeSubbar() {
     saveSettings(appState.settings);
     appState.step4.barIndex = 0;
     appState.step4.beatIndex = 0;
+    appState.step4.activeLickNote = null;
     if (wasPlaying) {
       startStep4Loop();
     } else {
       renderAll();
     }
+  });
+
+  document.getElementById('lick-select')?.addEventListener('change', (e) => {
+    const progId = appState.settings.step4ProgressionId;
+    appState.settings.step4LickByProg = {
+      ...(appState.settings.step4LickByProg || {}),
+      [progId]: e.target.value,
+    };
+    saveSettings(appState.settings);
+    const currentProg = getProgressionById(progId);
+    const nextLickPlan = getStep4ResolvedLick(currentProg);
+    audioEngine.setLoopLickConfig({
+      lickPlan: nextLickPlan,
+      lickMode: appState.settings.step4Mode,
+    });
+    setFeedback(`お手本「${nextLickPlan.name}」：${nextLickPlan.tip}`, 'info');
+    renderChordCard();
   });
 
   document.getElementById('btn-step4-toggle')?.addEventListener('click', () => {
@@ -759,6 +969,23 @@ function renderModeSubbar() {
     if (lbl) lbl.textContent = String(bpm);
   });
 
+  document.getElementById('btn-step4-style')?.addEventListener('click', () => {
+    const idx = STYLE_ORDER.indexOf(appState.settings.step4Style);
+    const nextStyle = STYLE_ORDER[(idx + 1) % STYLE_ORDER.length];
+    appState.settings.step4Style = nextStyle;
+    appState.settings.step4Swing = nextStyle === 'swing';
+    saveSettings(appState.settings);
+    audioEngine.setLoopStyle(nextStyle);
+    const meta = getBackingStyleMeta(nextStyle);
+    setFeedback(`伴奏スタイルを「${meta.name}」に切り替えました`, 'info');
+    renderModeSubbar();
+  });
+
+  document.getElementById('btn-step4-mixer')?.addEventListener('click', () => {
+    renderBackingModal();
+    openModal('modal-backing');
+  });
+
   document.getElementById('btn-step4-guide')?.addEventListener('click', () => {
     appState.settings.step4Guide = !appState.settings.step4Guide;
     saveSettings(appState.settings);
@@ -773,19 +1000,6 @@ function renderModeSubbar() {
     renderModeSubbar();
     renderChordCard();
     renderTrumpetPad();
-  });
-
-  document.getElementById('btn-step4-swing')?.addEventListener('click', () => {
-    appState.settings.step4Swing = !appState.settings.step4Swing;
-    saveSettings(appState.settings);
-    audioEngine.setLoopSwingMode(appState.settings.step4Swing);
-    renderModeSubbar();
-  });
-
-  document.getElementById('btn-step4-countin')?.addEventListener('click', () => {
-    appState.settings.step4CountIn = !appState.settings.step4CountIn;
-    saveSettings(appState.settings);
-    renderModeSubbar();
   });
 }
 
@@ -835,16 +1049,25 @@ function renderChordCard() {
     const visibleBars = prog.bars.slice(pageStart, pageStart + 4);
     const nextGlobalIdx = (appState.step4.barIndex + 1) % totalBars;
 
+    const step4Mode = appState.settings.step4Mode;
+    const isTrading = step4Mode === 'trading';
+    const currentIsCall = isCallBar(appState.step4.barIndex);
+
     const barsHtml = visibleBars
       .map((bar, localIdx) => {
         const idx = pageStart + localIdx;
         const info = getChordInfo(bar.concertRootPc, bar.quality, appState.settings.octaveOffset);
         const isActive = idx === appState.step4.barIndex;
         const isNext = idx === nextGlobalIdx && !isActive;
+        const barCallClass = isTrading ? (isCallBar(idx) ? 'is-call' : 'is-response') : '';
+        const turnTag = isTrading
+          ? `<div class="bar-turn-tag">${isCallBar(idx) ? 'お手本' : 'あなた'}</div>`
+          : '';
         return `
-          <div class="timeline-bar ${isActive ? 'active' : ''} ${isNext ? 'next' : ''}">
+          <div class="timeline-bar ${isActive ? 'active' : ''} ${isNext ? 'next' : ''} ${barCallClass}">
             <div class="bar-num">${idx + 1}小節目</div>
             <div class="bar-chord">${info.symbol}</div>
+            ${turnTag}
           </div>
         `;
       })
@@ -890,17 +1113,19 @@ function renderChordCard() {
         ? `命中 ${appState.step4.tapsHit}/${appState.step4.tapsTotal}`
         : currentChord.qualityLabel;
 
-    const staffNotes = appState.activeNoteForStaff
-      ? [appState.activeNoteForStaff]
-      : appState.settings.step4Guide
-        ? currentChord.tones.map((t) => ({
-            writtenPc: t.writtenPc,
-            writtenSpelling: t.writtenSpelling,
-            isRoot: t.isRoot,
-            isGuideTone: t.isGuideTone,
-            label: t.degreeShort,
-          }))
-        : [];
+    const staffNotes = appState.step4.activeLickNote
+      ? [appState.step4.activeLickNote]
+      : appState.activeNoteForStaff
+        ? [appState.activeNoteForStaff]
+        : appState.settings.step4Guide
+          ? currentChord.tones.map((t) => ({
+              writtenPc: t.writtenPc,
+              writtenSpelling: t.writtenSpelling,
+              isRoot: t.isRoot,
+              isGuideTone: t.isGuideTone,
+              label: t.degreeShort,
+            }))
+          : [];
 
     const staffHtml = appState.settings.showStaff
       ? `<div id="staff-box" class="staff-box">${renderBbStaffSvg(staffNotes, {
@@ -914,15 +1139,35 @@ function renderChordCard() {
       ? `カウントイン ${appState.step4.countInBeat + 1}/4`
       : `${appState.step4.loopCount}周目・${appState.step4.barIndex + 1}小節目`;
 
+    const modeBadgeHtml = isTrading
+      ? `<span class="turn-badge ${currentIsCall ? 'is-call' : 'is-response'}">${
+          currentIsCall ? '👂 お手本' : '🎺 あなたの番'
+        }</span>`
+      : step4Mode === 'lick'
+        ? '<span class="turn-badge is-call">🎺 お手本再生</span>'
+        : '<span class="concert-badge">実音進行</span>';
+
+    const resolvedLick = step4Mode !== 'jam' ? getStep4ResolvedLick(prog) : null;
+    let stripHtml = formatGuideToneStripHtml(currentChord, nextChord);
+    if (isTrading && !currentIsCall && resolvedLick) {
+      stripHtml = `<div class="guide-tone-strip">${getResponseHintSummary(
+        resolvedLick,
+        appState.step4.barIndex,
+        currentChord,
+      )}</div>`;
+    } else if (step4Mode === 'lick' && resolvedLick && !stripHtml) {
+      stripHtml = `<div class="guide-tone-strip">💡 ${resolvedLick.tip}</div>`;
+    }
+
     dom.chordCard.innerHTML = `
       <div class="chord-card-head">
-        <span class="concert-badge">実音進行</span>
+        ${modeBadgeHtml}
         ${phraseHtml}
         <span id="step4-loop-meta" class="quality-label">${loopMetaText}</span>
         <span class="quality-label">${hitText}</span>
       </div>
       <div class="timeline-bars">${barsHtml}</div>
-      ${formatGuideToneStripHtml(currentChord, nextChord)}
+      ${stripHtml}
       <div class="beat-row">
         <div class="beat-left">
           <div class="beat-dots" aria-label="拍カウント">${beatsHtml}</div>
@@ -1181,9 +1426,19 @@ function renderTrumpetPad() {
 }
 
 function advanceQuizQuestion() {
-  const qLen = appState.settings.quizLength;
+  const qLen = getEffectiveQuizLength();
   if (qLen > 0 && appState.quiz.answeredCount >= qLen) {
     audioEngine.playFeedbackTone('complete');
+    if (appState.course.active && appState.course.plan) {
+      appState.course.completedStages += 1;
+      const nextIdx = appState.course.stageIndex + 1;
+      if (nextIdx < appState.course.plan.stages.length) {
+        startCourseStage(nextIdx);
+      } else {
+        completeDailyCourse();
+      }
+      return;
+    }
     openSummaryModal(false);
     return;
   }
@@ -1263,8 +1518,12 @@ function handlePadTap(writtenPc) {
 
   // Step 4: Live progression jamming
   if (appState.step === 4) {
+    appState.step4.activeLickNote = null;
     appState.step4.tapsTotal += 1;
     appState.step4.loopTaps += 1;
+    if (appState.settings.step4Mode === 'trading' && !isCallBar(appState.step4.barIndex)) {
+      appState.step4.responseTaps += 1;
+    }
     if (evalResult.isChordTone) {
       appState.step4.tapsHit += 1;
       flashPad(writtenPc, 'flash-correct', 300);
@@ -1322,6 +1581,7 @@ function handlePadTap(writtenPc) {
 
       appState.quiz.advancing = true;
       appState.pendingAdvanceTimer = window.setTimeout(advanceQuizQuestion, 680);
+      if (appState.course.active) renderCourseBanner();
     } else {
       appState.quiz.hadMistakeOnCurrent = true;
       appState.quiz.streak = 0;
@@ -1410,6 +1670,7 @@ function handlePadTap(writtenPc) {
 
       appState.quiz.advancing = true;
       appState.pendingAdvanceTimer = window.setTimeout(advanceQuizQuestion, 850);
+      if (appState.course.active) renderCourseBanner();
     } else {
       appState.quiz.hadMistakeOnCurrent = true;
       appState.quiz.streak = 0;
@@ -1454,19 +1715,260 @@ function renderSettingsModal() {
   const chkConcert = document.getElementById('chk-show-concert');
   const chkBacking = document.getElementById('chk-backing');
   const chkCountIn = document.getElementById('chk-step4-countin');
-  const chkSwing = document.getElementById('chk-step4-swing');
   const chkGuideTones = document.getElementById('chk-step4-guidetones');
+  const chkVariation = document.getElementById('chk-step4-variation');
+  const chkPiano = document.getElementById('chk-backing-piano');
+  const chkBass = document.getElementById('chk-backing-bass');
+  const chkDrums = document.getElementById('chk-backing-drums');
   if (chkStaff) chkStaff.checked = appState.settings.showStaff;
   if (chkConcert) chkConcert.checked = appState.settings.showConcertHint;
   if (chkBacking) chkBacking.checked = appState.settings.backingEnabled;
   if (chkCountIn) chkCountIn.checked = appState.settings.step4CountIn;
-  if (chkSwing) chkSwing.checked = appState.settings.step4Swing;
   if (chkGuideTones) chkGuideTones.checked = appState.settings.step4GuideTones;
+  if (chkVariation) chkVariation.checked = appState.settings.step4CompVariation;
+  if (chkPiano) chkPiano.checked = appState.settings.backingPiano;
+  if (chkBass) chkBass.checked = appState.settings.backingBass;
+  if (chkDrums) chkDrums.checked = appState.settings.backingDrums;
 
   const installBtn = document.getElementById('btn-pwa-install');
   if (installBtn) {
     installBtn.classList.toggle('hidden', !appState.deferredInstallPrompt);
   }
+}
+
+function renderBackingModal() {
+  document.querySelectorAll('#mix-style-grid [data-mix-style]').forEach((btn) => {
+    btn.classList.toggle('selected', btn.dataset.mixStyle === appState.settings.step4Style);
+  });
+  const chkPiano = document.getElementById('chk-mix-piano');
+  const chkBass = document.getElementById('chk-mix-bass');
+  const chkDrums = document.getElementById('chk-mix-drums');
+  const chkVariation = document.getElementById('chk-mix-variation');
+  const chkCountIn = document.getElementById('chk-mix-countin');
+  if (chkPiano) chkPiano.checked = appState.settings.backingPiano;
+  if (chkBass) chkBass.checked = appState.settings.backingBass;
+  if (chkDrums) chkDrums.checked = appState.settings.backingDrums;
+  if (chkVariation) chkVariation.checked = appState.settings.step4CompVariation;
+  if (chkCountIn) chkCountIn.checked = appState.settings.step4CountIn;
+}
+
+function renderCourseBanner() {
+  if (!dom.courseBanner) return;
+  if (!appState.course.active || !appState.course.plan) {
+    dom.courseBanner.classList.add('hidden');
+    dom.courseBanner.innerHTML = '';
+    return;
+  }
+
+  const plan = appState.course.plan;
+  const idx = appState.course.stageIndex;
+  const stage = plan.stages[idx];
+  if (!stage) return;
+
+  let progressLabel = '';
+  let stageFraction = 0;
+  if (stage.step === 2 || stage.step === 3) {
+    const target = stage.count || 5;
+    const done = Math.min(target, appState.quiz.answeredCount);
+    progressLabel = `${done}/${target}問`;
+    stageFraction = done / target;
+  } else {
+    const targetLoops = stage.targetLoops || 2;
+    const completedLoops = Math.min(targetLoops, Math.max(0, appState.step4.loopCount - 1));
+    progressLabel = `${Math.min(targetLoops, appState.step4.loopCount)}/${targetLoops}周`;
+    stageFraction = completedLoops / targetLoops;
+  }
+
+  const overallPct = Math.min(
+    100,
+    Math.round(((idx + stageFraction) / plan.stages.length) * 100),
+  );
+
+  const skipBtnHtml =
+    idx + 1 < plan.stages.length
+      ? '<button id="btn-course-skip" class="btn btn-xs btn-sky" type="button">次へ</button>'
+      : '';
+
+  dom.courseBanner.classList.remove('hidden');
+  dom.courseBanner.innerHTML = `
+    <div class="course-banner-info">
+      <div class="course-banner-text">⚡ (${idx + 1}/3) ${stage.title} ・ ${progressLabel}</div>
+      <div class="course-banner-track"><div class="course-banner-fill" style="width:${overallPct}%"></div></div>
+    </div>
+    <div class="course-banner-actions">
+      ${skipBtnHtml}
+      <button id="btn-course-stop" class="btn btn-xs btn-danger" type="button">⏹ 終了</button>
+    </div>
+  `;
+
+  document.getElementById('btn-course-skip')?.addEventListener('click', () => {
+    audioEngine.unlock();
+    clearPendingTimers();
+    if (appState.step4.playing) stopStep4Loop();
+    const nextIdx = appState.course.stageIndex + 1;
+    if (nextIdx < plan.stages.length) {
+      startCourseStage(nextIdx);
+    } else {
+      completeDailyCourse();
+    }
+  });
+
+  document.getElementById('btn-course-stop')?.addEventListener('click', stopDailyCourse);
+}
+
+function openCourseModal() {
+  const plan = buildDailyCourse(appState.stats, appState.settings);
+  appState.course.plan = plan;
+  const dailySummary = getDailySummary(appState.daily, appState.settings.dailyGoal);
+  const el = document.getElementById('course-preview-content');
+  if (el) {
+    const statusBanner = dailySummary.courseCompletedToday
+      ? '<div class="feedback-banner is-success" style="margin-bottom:8px;">🎉 本日の3分コースは達成済み！（もう1周もできます）</div>'
+      : '<div class="quality-label" style="margin-bottom:8px;">今の苦手・習熟度に合わせて3ステージを自動編成しました。</div>';
+
+    const stagesHtml = plan.stages
+      .map(
+        (s) => `
+        <div class="course-stage-card">
+          <div class="course-stage-head">
+            <span>${s.title}</span>
+            <span class="course-stage-time">${s.estimatedLabel}</span>
+          </div>
+          <div class="course-stage-sub">${s.subtitle}</div>
+        </div>
+      `,
+      )
+      .join('');
+
+    el.innerHTML = `${statusBanner}<div class="course-stages-list">${stagesHtml}</div>`;
+  }
+  openModal('modal-course');
+}
+
+function restorePreCourseState() {
+  const saved = appState.course.savedState;
+  appState.course.savedState = null;
+  if (!saved) return;
+  appState.settings.quizLength = saved.quizLength;
+  appState.weakDrillActive = saved.weakDrillActive;
+  appState.customDrillIds = saved.customDrillIds;
+  appState.quiz.step3Mode = saved.step3Mode;
+  appState.settings.step4Mode = saved.step4Mode;
+  appState.settings.step4ProgressionId = saved.step4ProgressionId;
+  appState.settings.step4Style = saved.step4Style;
+  appState.settings.step4Swing = saved.step4Style === 'swing';
+  appState.settings.step4Bpm = saved.step4Bpm;
+  saveSettings(appState.settings);
+  syncAudioSettings();
+}
+
+function startCourseStage(stageIdx) {
+  const plan = appState.course.plan;
+  if (!plan || !plan.stages[stageIdx]) return;
+  appState.course.stageIndex = stageIdx;
+  const stage = plan.stages[stageIdx];
+
+  if (stage.step === 2 || stage.step === 3) {
+    const weakPool = getWeakPoolForSettings();
+    appState.weakDrillActive = Boolean(stage.useWeakDrill && weakPool.length >= 2);
+    appState.customDrillIds = null;
+    if (stage.step === 3 && stage.step3Mode) {
+      appState.quiz.step3Mode = stage.step3Mode;
+    }
+    switchStep(stage.step, true, true);
+    return;
+  }
+
+  if (stage.step === 4) {
+    appState.settings.step4Mode = stage.step4Mode || 'trading';
+    appState.settings.step4ProgressionId = stage.progressionId;
+    appState.settings.step4Style = stage.style;
+    appState.settings.step4Swing = stage.style === 'swing';
+    appState.settings.step4Bpm = stage.bpm;
+    if (stage.lickId) {
+      appState.settings.step4LickByProg = {
+        ...(appState.settings.step4LickByProg || {}),
+        [stage.progressionId]: stage.lickId,
+      };
+    }
+    saveSettings(appState.settings);
+    syncAudioSettings();
+    switchStep(4, true, true);
+    startStep4Loop();
+  }
+}
+
+function startDailyCourse() {
+  closeModal('modal-course');
+  audioEngine.unlock();
+  const plan = appState.course.plan || buildDailyCourse(appState.stats, appState.settings);
+  appState.course.plan = plan;
+  appState.course.active = true;
+  appState.course.stageIndex = 0;
+  appState.course.completedStages = 0;
+  appState.course.savedState = {
+    quizLength: appState.settings.quizLength,
+    weakDrillActive: appState.weakDrillActive,
+    customDrillIds: appState.customDrillIds,
+    step3Mode: appState.quiz.step3Mode,
+    step4Mode: appState.settings.step4Mode,
+    step4ProgressionId: appState.settings.step4ProgressionId,
+    step4Style: appState.settings.step4Style,
+    step4Bpm: appState.settings.step4Bpm,
+  };
+  startCourseStage(0);
+}
+
+function stopDailyCourse() {
+  clearPendingTimers();
+  if (appState.step4.playing) {
+    stopStep4Loop();
+  }
+  appState.course.active = false;
+  restorePreCourseState();
+  setFeedback('3分コースを中断しました。自分のペースで続けよう！', 'neutral');
+  renderAll();
+}
+
+function completeDailyCourse() {
+  clearPendingTimers();
+  if (appState.step4.playing) {
+    stopStep4Loop();
+  }
+  const completedStages = appState.course.completedStages + 1;
+  appState.course.active = false;
+  appState.daily = recordCourseCompleted(appState.daily);
+  addDailyPracticePoints(5);
+  audioEngine.playFeedbackTone('complete');
+  restorePreCourseState();
+  renderAll();
+
+  const summary = getDailySummary(appState.daily, appState.settings.dailyGoal);
+  const titleEl = document.getElementById('summary-title');
+  const bodyEl = document.getElementById('summary-content');
+  if (titleEl) titleEl.textContent = '⚡ 今日の3分コース完了！';
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-val">${completedStages}/3</div>
+          <div class="stat-lbl">完了ステージ</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">+5pt</div>
+          <div class="stat-lbl">ボーナス加算</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-val">${summary.dayStreak}日</div>
+          <div class="stat-lbl">連続練習</div>
+        </div>
+      </div>
+      <div class="quality-label" style="margin-top:10px;text-align:center;">
+        今日の目標進捗：${summary.todayCount} / ${summary.dailyGoal}
+      </div>
+    `;
+  }
+  openModal('modal-summary');
 }
 
 function openStatsModal() {
@@ -1640,6 +2142,7 @@ function openSummaryModal(stoppedEarly) {
 
 function renderAll() {
   updateDailyGoalPill();
+  renderCourseBanner();
   renderModeSubbar();
   renderChordCard();
   renderTrumpetPad();
@@ -1702,7 +2205,9 @@ function bindEvents() {
     }
   });
 
-  // Daily goal pill, Stats & Settings buttons
+  // Daily 3-minute course, Daily goal pill, Stats & Settings buttons
+  dom.btnDailyCourse?.addEventListener('click', openCourseModal);
+  document.getElementById('btn-start-course')?.addEventListener('click', startDailyCourse);
   dom.btnDailyGoal?.addEventListener('click', openStatsModal);
   document.getElementById('btn-stats')?.addEventListener('click', openStatsModal);
   document.getElementById('btn-settings')?.addEventListener('click', () => {
@@ -1741,8 +2246,13 @@ function bindEvents() {
       const numericKeys = new Set(['quizLength', 'octaveOffset', 'dailyGoal']);
       const val = numericKeys.has(key) ? Number(btn.dataset.value) : btn.dataset.value;
       appState.settings[key] = val;
+      if (key === 'step4Style') {
+        appState.settings.step4Swing = val === 'swing';
+      }
       saveSettings(appState.settings);
+      syncAudioSettings();
       renderSettingsModal();
+      renderBackingModal();
       if (key === 'keyPreset' && appState.step !== 4) {
         pickNextChordForStep(false);
       }
@@ -1788,12 +2298,7 @@ function bindEvents() {
   document.getElementById('chk-step4-countin')?.addEventListener('change', (e) => {
     appState.settings.step4CountIn = e.target.checked;
     saveSettings(appState.settings);
-    if (appState.step === 4) renderModeSubbar();
-  });
-  document.getElementById('chk-step4-swing')?.addEventListener('change', (e) => {
-    appState.settings.step4Swing = e.target.checked;
-    saveSettings(appState.settings);
-    audioEngine.setLoopSwingMode(appState.settings.step4Swing);
+    renderBackingModal();
     if (appState.step === 4) renderModeSubbar();
   });
   document.getElementById('chk-step4-guidetones')?.addEventListener('change', (e) => {
@@ -1804,6 +2309,54 @@ function bindEvents() {
       renderChordCard();
       renderTrumpetPad();
     }
+  });
+  document.getElementById('chk-step4-variation')?.addEventListener('change', (e) => {
+    appState.settings.step4CompVariation = e.target.checked;
+    saveSettings(appState.settings);
+    syncAudioSettings();
+    renderBackingModal();
+  });
+
+  const bindPartCheckbox = (elId, settingKey) => {
+    document.getElementById(elId)?.addEventListener('change', (e) => {
+      appState.settings[settingKey] = e.target.checked;
+      saveSettings(appState.settings);
+      syncAudioSettings();
+      renderSettingsModal();
+      renderBackingModal();
+      if (appState.step === 4) renderModeSubbar();
+    });
+  };
+  bindPartCheckbox('chk-backing-piano', 'backingPiano');
+  bindPartCheckbox('chk-backing-bass', 'backingBass');
+  bindPartCheckbox('chk-backing-drums', 'backingDrums');
+  bindPartCheckbox('chk-mix-piano', 'backingPiano');
+  bindPartCheckbox('chk-mix-bass', 'backingBass');
+  bindPartCheckbox('chk-mix-drums', 'backingDrums');
+
+  document.getElementById('chk-mix-variation')?.addEventListener('change', (e) => {
+    appState.settings.step4CompVariation = e.target.checked;
+    saveSettings(appState.settings);
+    syncAudioSettings();
+    renderSettingsModal();
+  });
+  document.getElementById('chk-mix-countin')?.addEventListener('change', (e) => {
+    appState.settings.step4CountIn = e.target.checked;
+    saveSettings(appState.settings);
+    renderSettingsModal();
+    if (appState.step === 4) renderModeSubbar();
+  });
+  document.querySelectorAll('#mix-style-grid [data-mix-style]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const style = btn.dataset.mixStyle;
+      appState.settings.step4Style = style;
+      appState.settings.step4Swing = style === 'swing';
+      saveSettings(appState.settings);
+      syncAudioSettings();
+      renderBackingModal();
+      renderSettingsModal();
+      if (appState.step === 4) renderModeSubbar();
+    });
   });
 
   document.getElementById('btn-reset-stats')?.addEventListener('click', () => {
@@ -1860,6 +2413,9 @@ function initApp() {
   dom.muteLabel = document.getElementById('mute-label');
   dom.btnDailyGoal = document.getElementById('btn-daily-goal');
   dom.dailyGoalText = document.getElementById('daily-goal-text');
+  dom.btnDailyCourse = document.getElementById('btn-daily-course');
+  dom.coursePillText = document.getElementById('course-pill-text');
+  dom.courseBanner = document.getElementById('course-banner');
 
   syncAudioSettings();
   registerPwaSupport();

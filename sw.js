@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jazz-tp-trainer-v2.0.0';
+const CACHE_NAME = 'jazz-tp-trainer-v2.1.0';
 
 const PRECACHE_ASSETS = [
   './',
@@ -12,6 +12,8 @@ const PRECACHE_ASSETS = [
   './src/js/app.js',
   './src/js/theory.js',
   './src/js/progressions.js',
+  './src/js/licks.js',
+  './src/js/course.js',
   './src/js/staff.js',
   './src/js/audio.js',
   './src/js/storage.js',

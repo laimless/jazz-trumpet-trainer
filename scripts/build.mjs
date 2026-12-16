@@ -242,6 +242,8 @@ function build() {
   const jsFiles = [
     'src/js/theory.js',
     'src/js/progressions.js',
+    'src/js/licks.js',
+    'src/js/course.js',
     'src/js/staff.js',
     'src/js/audio.js',
     'src/js/storage.js',

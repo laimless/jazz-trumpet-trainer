@@ -19,12 +19,24 @@ import {
 } from '../src/js/theory.js';
 import { PROGRESSIONS, getProgressionById } from '../src/js/progressions.js';
 import { renderBbStaffSvg } from '../src/js/staff.js';
-import { getWalkingBassMidi } from '../src/js/audio.js';
+import {
+  getWalkingBassMidi,
+  getStyleSwingRatio,
+  getCompingPattern,
+} from '../src/js/audio.js';
 import {
   getLocalDateKey,
   recordDailyProgress,
+  recordCourseCompleted,
   getDailySummary,
 } from '../src/js/storage.js';
+import {
+  getLicksForProgression,
+  resolveLickForProgression,
+  isCallBar,
+  getResponseHintSummary,
+} from '../src/js/licks.js';
+import { buildDailyCourse, getBackingStyleMeta } from '../src/js/course.js';
 
 test('concertToWrittenPc and writtenToConcertPc round-trip across all 12 pitch classes', () => {
   for (let pc = 0; pc < 12; pc++) {
@@ -311,4 +323,112 @@ test('evaluateNoteOnChord, getWeightedRandomChord, and daily progress helpers be
   assert.equal(summary.todayCount, 20);
   assert.equal(summary.goalReached, true);
   assert.equal(summary.progressPct, 100);
+  assert.equal(summary.courseCompletedToday, false);
+
+  daily = recordCourseCompleted(daily, today);
+  summary = getDailySummary(daily, 20, today);
+  assert.equal(summary.courseCompletedToday, true);
+});
+
+test('licks library resolves valid B♭ trumpet notes in range 58..81 and valid SVG for all 8 progressions', () => {
+  for (const prog of PROGRESSIONS) {
+    const licks = getLicksForProgression(prog.id);
+    assert.ok(licks.length >= 2, `${prog.id} should have at least 2 licks`);
+
+    for (const lickMeta of licks) {
+      for (const oct of [0, 1]) {
+        const resolved = resolveLickForProgression(prog, lickMeta.id, oct);
+        assert.equal(resolved.notesByBar.length, prog.bars.length);
+        for (let b = 0; b < resolved.notesByBar.length; b++) {
+          const barNotes = resolved.notesByBar[b];
+          assert.ok(barNotes.length > 0, `${prog.id} ${lickMeta.id} bar ${b} should have notes`);
+          for (const note of barNotes) {
+            assert.ok(note.midi >= 58 && note.midi <= 81, `MIDI out of range: ${note.midi}`);
+            assert.ok(note.solfege && note.fingering !== undefined);
+            const svg = renderBbStaffSvg([
+              {
+                writtenPc: note.writtenPc,
+                writtenSpelling: note.writtenSpelling,
+                octaveOffset: note.noteOctaveOffset,
+                isActive: true,
+                label: note.solfege,
+              },
+            ], { octaveOffset: note.noteOctaveOffset });
+            assert.ok(svg.startsWith('<svg') && svg.includes('</svg>'));
+          }
+        }
+      }
+    }
+  }
+
+  // Trading 2s alternation: 0-1 Call, 2-3 Response, 4-5 Call, 6-7 Response
+  assert.equal(isCallBar(0), true);
+  assert.equal(isCallBar(1), true);
+  assert.equal(isCallBar(2), false);
+  assert.equal(isCallBar(3), false);
+  assert.equal(isCallBar(4), true);
+
+  const bbProg = getProgressionById('bb-251');
+  const resolvedBb = resolveLickForProgression(bbProg);
+  const hint = getResponseHintSummary(resolvedBb, 2, getChordInfo(10, 'Maj7'));
+  assert.ok(hint.includes('B♭Maj7'));
+});
+
+test('audio backing style helpers return valid comping patterns, swing ratios, and bass variations', () => {
+  assert.equal(getStyleSwingRatio('swing'), 0.66);
+  assert.equal(getStyleSwingRatio('ballad'), 0.62);
+  assert.equal(getStyleSwingRatio('bossa'), 0.5);
+  assert.equal(getStyleSwingRatio('simple'), 0.5);
+
+  for (const style of ['swing', 'bossa', 'ballad', 'simple']) {
+    for (let bar = 0; bar < 4; bar++) {
+      const hits = getCompingPattern(style, bar, 1, true);
+      assert.ok(hits.length >= 1);
+      for (const hit of hits) {
+        assert.ok(hit.beatOffset >= 0 && hit.beatOffset < 4);
+        assert.ok(hit.durBeats > 0 && hit.velocity > 0);
+      }
+    }
+  }
+
+  // Swing comping variation rotates across bars/loops; disabling locks to pattern 0
+  const swingVar0 = getCompingPattern('swing', 0, 1, true);
+  const swingVar1 = getCompingPattern('swing', 1, 1, true);
+  assert.notDeepEqual(swingVar0, swingVar1);
+  assert.deepEqual(
+    getCompingPattern('swing', 1, 1, false),
+    getCompingPattern('swing', 0, 1, false),
+  );
+
+  // Bass variation 1 stays in valid MIDI range 38..55
+  const prog = getProgressionById('bb-251');
+  for (let i = 0; i < prog.bars.length; i++) {
+    for (let beat = 0; beat < 4; beat++) {
+      const midi = getWalkingBassMidi(prog.bars[i], prog.bars[(i + 1) % prog.bars.length], beat, 1);
+      assert.ok(midi >= 38 && midi <= 55);
+    }
+  }
+});
+
+test('buildDailyCourse creates 3 adaptive stages for fresh and advanced user stats', () => {
+  const today = new Date(2026, 11, 16);
+  const freshCourse = buildDailyCourse({}, { keyPreset: 'ultra-basic', qualities: ['Maj7', 'm7', '7'] }, today);
+  assert.equal(freshCourse.stages.length, 3);
+  assert.equal(freshCourse.stages[0].step, 2);
+  assert.equal(freshCourse.stages[0].useWeakDrill, false);
+  assert.equal(freshCourse.stages[1].step, 3);
+  assert.equal(freshCourse.stages[1].step3Mode, 'any');
+  assert.equal(freshCourse.stages[2].step, 4);
+  assert.equal(freshCourse.stages[2].step4Mode, 'trading');
+  assert.ok(['bb-251', 'f-251', 'rhythm-bb'].includes(freshCourse.stages[2].progressionId));
+
+  // Advanced stats with high accuracy & >= 20 attempts unlocks 'all4' stage 2
+  const advStats = {
+    '0_m7': { attempts: 12, correct: 12, totalReactionMs: 9000, reactionCount: 12 },
+    '5_7': { attempts: 12, correct: 11, totalReactionMs: 10000, reactionCount: 11 },
+  };
+  const advCourse = buildDailyCourse(advStats, { keyPreset: 'jazz-standard', qualities: ['Maj7', 'm7', '7'] }, today);
+  assert.equal(advCourse.stages[1].step3Mode, 'all4');
+  assert.equal(advCourse.stages[1].count, 3);
+  assert.ok(getBackingStyleMeta(advCourse.stages[2].style).name.length > 0);
 });

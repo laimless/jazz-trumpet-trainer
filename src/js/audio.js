@@ -32,41 +32,122 @@ function nearestBassMidi(referenceMidi, targetPc) {
 }
 
 /**
+ * Return swing eighth-note subdivision ratio for a backing style.
+ * @param {'swing'|'bossa'|'ballad'|'simple'} style
+ * @returns {number}
+ */
+export function getStyleSwingRatio(style = 'swing') {
+  if (style === 'swing') return 0.66;
+  if (style === 'ballad') return 0.62;
+  return 0.5;
+}
+
+/**
+ * Return piano comping hit timings within a 4-beat bar for the given style.
+ * @param {'swing'|'bossa'|'ballad'|'simple'} style
+ * @param {number} barIndex
+ * @param {number} loopCount
+ * @param {boolean} [compVariation]
+ * @returns {Array<{ beatOffset: number, durBeats: number, velocity: number }>}
+ */
+export function getCompingPattern(style = 'swing', barIndex = 0, loopCount = 1, compVariation = true) {
+  const b = Math.max(0, Number(barIndex) || 0);
+  const l = Math.max(1, Number(loopCount) || 1);
+
+  if (style === 'bossa') {
+    if (b % 2 === 0) {
+      return [
+        { beatOffset: 0, durBeats: 1.1, velocity: 0.12 },
+        { beatOffset: 1.5, durBeats: 0.9, velocity: 0.1 },
+        { beatOffset: 3.0, durBeats: 0.85, velocity: 0.11 },
+      ];
+    }
+    return [
+      { beatOffset: 0.5, durBeats: 0.9, velocity: 0.1 },
+      { beatOffset: 2.0, durBeats: 1.35, velocity: 0.12 },
+    ];
+  }
+
+  if (style === 'ballad') {
+    const pattern = [{ beatOffset: 0, durBeats: 3.6, velocity: 0.125 }];
+    if (compVariation && (b + l) % 2 === 1) {
+      pattern.push({ beatOffset: 2.0, durBeats: 1.6, velocity: 0.08 });
+    }
+    return pattern;
+  }
+
+  if (style === 'simple') {
+    return [{ beatOffset: 0, durBeats: 3.7, velocity: 0.135 }];
+  }
+
+  // Swing style: 3 rotating comping patterns when compVariation is enabled
+  const variant = compVariation ? (b + l) % 3 : 0;
+  if (variant === 1) {
+    // Off-beat push
+    return [
+      { beatOffset: 0.66, durBeats: 0.75, velocity: 0.11 },
+      { beatOffset: 2.0, durBeats: 1.25, velocity: 0.12 },
+    ];
+  }
+  if (variant === 2) {
+    // Backbeat 2 & 4 pocket
+    return [
+      { beatOffset: 1.0, durBeats: 0.95, velocity: 0.115 },
+      { beatOffset: 3.0, durBeats: 0.8, velocity: 0.1 },
+    ];
+  }
+  // Pattern 0: Classic Charleston (1 & swung 2-and)
+  return [
+    { beatOffset: 0, durBeats: 1.45, velocity: 0.13 },
+    { beatOffset: 1.66, durBeats: 0.6, velocity: 0.085 },
+  ];
+}
+
+/**
  * Pure helper returning a walking-bass MIDI note (38..55) for a given bar/beat.
  * @param {{ concertRootPc: number, quality: string }} bar
  * @param {{ concertRootPc: number, quality: string } | null} nextBar
  * @param {number} beatIndex 0..3
+ * @param {number} [variation] 0 = ascending 1-3-5-approach, 1 = 1-5-3-approach
  * @returns {number}
  */
-export function getWalkingBassMidi(bar, nextBar, beatIndex) {
+export function getWalkingBassMidi(bar, nextBar, beatIndex, variation = 0) {
   const rootPc = ((bar.concertRootPc % 12) + 12) % 12;
   const rootMidi = pcToBassMidi(rootPc);
   if (beatIndex === 0) return rootMidi;
 
   const isMinor = bar.quality === 'm7' || bar.quality === 'm7♭5';
   const thirdPc = (rootPc + (isMinor ? 3 : 4)) % 12;
-  const thirdMidi = nearestBassMidi(rootMidi + 2, thirdPc);
-  if (beatIndex === 1) return thirdMidi;
-
   const fifthPc = (rootPc + (bar.quality === 'm7♭5' ? 6 : 7)) % 12;
-  const fifthMidi = nearestBassMidi(thirdMidi + 2, fifthPc);
-  if (beatIndex === 2) return fifthMidi;
+
+  let beat2Midi;
+  if (variation === 1) {
+    const fifthFirst = nearestBassMidi(rootMidi, fifthPc);
+    if (beatIndex === 1) return fifthFirst;
+    beat2Midi = nearestBassMidi(fifthFirst, thirdPc);
+    if (beatIndex === 2) return beat2Midi;
+  } else {
+    const thirdMidi = nearestBassMidi(rootMidi + 2, thirdPc);
+    if (beatIndex === 1) return thirdMidi;
+    beat2Midi = nearestBassMidi(thirdMidi + 2, fifthPc);
+    if (beatIndex === 2) return beat2Midi;
+  }
 
   // Beat 4: chromatic or scalar approach into nextBar root
   const nextRootPc = nextBar ? ((nextBar.concertRootPc % 12) + 12) % 12 : rootPc;
   if (nextRootPc !== rootPc) {
     const belowPc = (nextRootPc + 11) % 12;
     const abovePc = (nextRootPc + 1) % 12;
-    const belowMidi = nearestBassMidi(fifthMidi, belowPc);
-    const aboveMidi = nearestBassMidi(fifthMidi, abovePc);
-    return Math.abs(belowMidi - fifthMidi) <= Math.abs(aboveMidi - fifthMidi)
+    const belowMidi = nearestBassMidi(beat2Midi, belowPc);
+    const aboveMidi = nearestBassMidi(beat2Midi, abovePc);
+    return Math.abs(belowMidi - beat2Midi) <= Math.abs(aboveMidi - beat2Midi)
       ? belowMidi
       : aboveMidi;
   }
 
   // Same root in next bar: walk to 6th or leading tone for forward motion
   const turnaroundPc = (rootPc + (bar.quality === 'Maj7' ? 11 : 9)) % 12;
-  return nearestBassMidi(fifthMidi, turnaroundPc);
+  return nearestBassMidi(beat2Midi, turnaroundPc);
 }
 
 export class JazzAudioEngine {
@@ -80,6 +161,11 @@ export class JazzAudioEngine {
 
     this.muted = false;
     this.backingEnabled = true;
+    this.backingParts = {
+      piano: true,
+      bass: true,
+      drums: true,
+    };
 
     this.arpTimers = [];
     this.isArpeggioPlaying = false;
@@ -89,10 +175,15 @@ export class JazzAudioEngine {
       progression: null,
       bpm: 68,
       countIn: true,
+      style: 'swing', // 'swing' | 'bossa' | 'ballad' | 'simple'
       swingMode: true,
+      compVariation: true,
+      lickPlan: null,
+      lickMode: 'jam', // 'jam' | 'lick' | 'trading'
       phase: 'play', // 'count-in' | 'play'
       countInBeat: 0,
       onTick: null,
+      onLickNote: null,
       timerId: null,
       visualTimers: [],
       nextBeatTime: 0,
@@ -200,8 +291,32 @@ export class JazzAudioEngine {
     this.backingEnabled = Boolean(enabled);
   }
 
+  setBackingParts(parts = {}) {
+    this.backingParts = {
+      piano: parts.piano !== undefined ? Boolean(parts.piano) : this.backingParts.piano,
+      bass: parts.bass !== undefined ? Boolean(parts.bass) : this.backingParts.bass,
+      drums: parts.drums !== undefined ? Boolean(parts.drums) : this.backingParts.drums,
+    };
+  }
+
+  setLoopStyle(style) {
+    const valid = new Set(['swing', 'bossa', 'ballad', 'simple']);
+    const nextStyle = valid.has(style) ? style : 'swing';
+    this.loopState.style = nextStyle;
+    this.loopState.swingMode = nextStyle === 'swing';
+  }
+
   setLoopSwingMode(enabled) {
-    this.loopState.swingMode = Boolean(enabled);
+    this.setLoopStyle(enabled ? 'swing' : 'simple');
+  }
+
+  setLoopCompVariation(enabled) {
+    this.loopState.compVariation = Boolean(enabled);
+  }
+
+  setLoopLickConfig({ lickPlan = null, lickMode = 'jam' } = {}) {
+    this.loopState.lickPlan = lickPlan;
+    this.loopState.lickMode = lickMode || 'jam';
   }
 
   /**
@@ -495,6 +610,79 @@ export class JazzAudioEngine {
     src.stop(now + 0.06);
   }
 
+  playBossaShaker(startTime = null, isAccent = false) {
+    if (this.muted || !this.backingEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = startTime ?? ctx.currentTime;
+    const peak = isAccent ? 0.036 : 0.019;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(7600, now);
+    bp.Q.setValueAtTime(2.6, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.065);
+  }
+
+  playRimClick(startTime = null) {
+    if (this.muted || !this.backingEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = startTime ?? ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1650, now);
+    osc.frequency.exponentialRampToValueAtTime(840, now + 0.02);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.065, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.03);
+  }
+
+  playBrushSweep(startTime = null, durationSec = 0.35) {
+    if (this.muted || !this.backingEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = startTime ?? ctx.currentTime;
+    const dur = Math.max(0.14, Math.min(0.45, durationSec));
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3400, now);
+    bp.Q.setValueAtTime(1.1, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.024, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+  }
+
   playStickClick(isAccent = false, startTime = null) {
     if (this.muted) return;
     const ctx = this.ensureContext();
@@ -600,20 +788,41 @@ export class JazzAudioEngine {
   }
 
   /**
-   * Start drift-free lookahead loop for Step 4 with optional 4-beat count-in & swing trio.
+   * Start drift-free lookahead loop for Step 4 with count-in, backing styles,
+   * independent part mixer, comping variation, and optional demo lick playback.
    * Falls back cleanly to performance.now() timing when muted.
    */
-  startLoop({ progression, bpm, countIn = true, swingMode = true, onTick }) {
+  startLoop({
+    progression,
+    bpm,
+    countIn = true,
+    style = null,
+    swingMode = true,
+    compVariation = true,
+    backingParts = null,
+    lickPlan = null,
+    lickMode = 'jam',
+    onTick,
+    onLickNote = null,
+  }) {
     this.stopLoop();
     const state = this.loopState;
     state.running = true;
     state.progression = progression;
     state.bpm = bpm || progression.defaultBpm || 68;
     state.countIn = Boolean(countIn);
-    state.swingMode = Boolean(swingMode);
+    state.style = style || (swingMode ? 'swing' : 'simple');
+    state.swingMode = state.style === 'swing';
+    state.compVariation = Boolean(compVariation);
+    state.lickPlan = lickPlan;
+    state.lickMode = lickMode || 'jam';
+    if (backingParts) {
+      this.setBackingParts(backingParts);
+    }
     state.phase = state.countIn ? 'count-in' : 'play';
     state.countInBeat = 0;
     state.onTick = onTick;
+    state.onLickNote = onLickNote;
     state.barIndex = 0;
     state.beatIndex = 0;
     state.loopCount = 1;
@@ -622,13 +831,13 @@ export class JazzAudioEngine {
     const useAudioClock = Boolean(ctx && !this.muted);
     state.nextBeatTime = useAudioClock ? ctx.currentTime + 0.06 : performance.now() + 30;
 
-    const swingRatio = 0.66;
-
     const scheduleBeat = (beatTime, snapshot, useAudio) => {
       const bars = state.progression.bars;
       const bar = bars[snapshot.barIndex];
       const nextBar = bars[(snapshot.barIndex + 1) % bars.length];
       const beatSec = 60 / state.bpm;
+      const activeStyle = state.style || 'swing';
+      const swingRatio = getStyleSwingRatio(activeStyle);
 
       if (useAudio && !this.muted) {
         if (snapshot.phase === 'count-in') {
@@ -636,39 +845,99 @@ export class JazzAudioEngine {
           if (snapshot.countInBeat === 1 || snapshot.countInBeat === 3) {
             this.playHiHatChick(beatTime);
           }
-        } else if (state.swingMode && this.backingEnabled) {
-          // Walking bass on all 4 beats
-          const bassMidi = getWalkingBassMidi(bar, nextBar, snapshot.beatIndex);
-          this.playBassNote(bassMidi, beatSec * 0.9, beatTime, 0.17);
+        } else if (this.backingEnabled) {
+          const parts = this.backingParts;
 
-          // Swing ride cymbal + swung skip on beats 2 & 4 (1-indexed)
-          this.playRideCymbal(beatTime, false);
-          if (snapshot.beatIndex === 1 || snapshot.beatIndex === 3) {
-            this.playRideCymbal(beatTime + beatSec * swingRatio, true);
-            this.playHiHatChick(beatTime);
-          }
-
-          // Charleston comping: beat 1 + swung 2-and
-          if (snapshot.beatIndex === 0) {
-            this.playCompingChord(bar.concertRootPc, bar.quality, beatSec * 1.45, beatTime, 0.13);
-          } else if (snapshot.beatIndex === 1) {
-            this.playCompingChord(
-              bar.concertRootPc,
-              bar.quality,
-              beatSec * 0.6,
-              beatTime + beatSec * swingRatio,
-              0.085,
+          // 1. Piano comping layer (driven by style + variation patterns)
+          if (parts.piano) {
+            const compHits = getCompingPattern(
+              activeStyle,
+              snapshot.barIndex,
+              snapshot.loopCount,
+              state.compVariation,
             );
+            for (const hit of compHits) {
+              if (Math.floor(hit.beatOffset) === snapshot.beatIndex) {
+                const subFrac = hit.beatOffset - snapshot.beatIndex;
+                const hitTime = beatTime + subFrac * beatSec;
+                this.playCompingChord(
+                  bar.concertRootPc,
+                  bar.quality,
+                  beatSec * hit.durBeats,
+                  hitTime,
+                  hit.velocity,
+                );
+              }
+            }
           }
-        } else {
-          // Simple backing mode
-          if (snapshot.beatIndex === 0) {
-            this.playChord(bar.concertRootPc, bar.quality, beatSec * 3.7, beatTime, true);
-          } else if (snapshot.beatIndex === 2 && this.backingEnabled) {
-            const fifthPc = (bar.concertRootPc + (bar.quality === 'm7♭5' ? 6 : 7)) % 12;
-            this.playBassNote(pcToBassMidi(fifthPc), beatSec * 0.9, beatTime, 0.12);
+
+          // 2. Bass layer
+          if (parts.bass) {
+            if (activeStyle === 'swing') {
+              const bassVar = state.compVariation && snapshot.loopCount % 2 === 0 ? 1 : 0;
+              const bassMidi = getWalkingBassMidi(bar, nextBar, snapshot.beatIndex, bassVar);
+              this.playBassNote(bassMidi, beatSec * 0.9, beatTime, 0.17);
+            } else if (activeStyle === 'bossa') {
+              const rootPc = ((bar.concertRootPc % 12) + 12) % 12;
+              const fifthPc = (rootPc + (bar.quality === 'm7♭5' ? 6 : 7)) % 12;
+              const rootMidi = pcToBassMidi(rootPc);
+              const fifthMidi = nearestBassMidi(rootMidi, fifthPc);
+              if (snapshot.beatIndex === 0 || snapshot.beatIndex === 2) {
+                const noteMidi = snapshot.beatIndex === 0 ? rootMidi : fifthMidi;
+                this.playBassNote(noteMidi, beatSec * 1.3, beatTime, 0.17);
+                this.playBassNote(noteMidi, beatSec * 0.45, beatTime + beatSec * 1.5, 0.11);
+              }
+            } else if (activeStyle === 'ballad') {
+              if (snapshot.beatIndex === 0) {
+                this.playBassNote(pcToBassMidi(bar.concertRootPc), beatSec * 1.8, beatTime, 0.16);
+              } else if (snapshot.beatIndex === 2) {
+                const fifthPc = (bar.concertRootPc + (bar.quality === 'm7♭5' ? 6 : 7)) % 12;
+                this.playBassNote(
+                  nearestBassMidi(pcToBassMidi(bar.concertRootPc), fifthPc),
+                  beatSec * 1.1,
+                  beatTime,
+                  0.13,
+                );
+              } else if (snapshot.beatIndex === 3 && state.compVariation && nextBar.concertRootPc !== bar.concertRootPc) {
+                const approachMidi = getWalkingBassMidi(bar, nextBar, 3, 0);
+                this.playBassNote(approachMidi, beatSec * 0.7, beatTime, 0.1);
+              }
+            } else {
+              // Simple mode
+              if (snapshot.beatIndex === 0) {
+                this.playBassNote(pcToBassMidi(bar.concertRootPc), beatSec * 1.8, beatTime, 0.17);
+              } else if (snapshot.beatIndex === 2) {
+                const fifthPc = (bar.concertRootPc + (bar.quality === 'm7♭5' ? 6 : 7)) % 12;
+                this.playBassNote(pcToBassMidi(fifthPc), beatSec * 0.9, beatTime, 0.12);
+              }
+            }
           }
-          this.playClick(snapshot.beatIndex === 0, beatTime);
+
+          // 3. Drums & Percussion layer
+          if (parts.drums) {
+            if (activeStyle === 'swing') {
+              this.playRideCymbal(beatTime, false);
+              if (snapshot.beatIndex === 1 || snapshot.beatIndex === 3) {
+                this.playRideCymbal(beatTime + beatSec * swingRatio, true);
+                this.playHiHatChick(beatTime);
+              }
+            } else if (activeStyle === 'bossa') {
+              this.playBossaShaker(beatTime, snapshot.beatIndex === 0 || snapshot.beatIndex === 2);
+              this.playBossaShaker(beatTime + beatSec * 0.5, false);
+              if (snapshot.beatIndex === 0 || snapshot.beatIndex === 2) {
+                this.playRimClick(beatTime + beatSec * 0.5);
+              } else if (snapshot.beatIndex === 3 && snapshot.barIndex % 2 === 0) {
+                this.playRimClick(beatTime);
+              }
+            } else if (activeStyle === 'ballad') {
+              this.playBrushSweep(beatTime, beatSec * 0.8);
+              if (snapshot.beatIndex === 1 || snapshot.beatIndex === 3) {
+                this.playHiHatChick(beatTime);
+              }
+            } else {
+              this.playClick(snapshot.beatIndex === 0, beatTime);
+            }
+          }
         }
       }
 
@@ -690,6 +959,43 @@ export class JazzAudioEngine {
         }
       }, delayMs);
       state.visualTimers.push(visualId);
+
+      // Schedule demo lick notes during play phase ('lick' mode, or 'trading' CALL bars)
+      const isCallTurn = Math.floor(snapshot.barIndex / 2) % 2 === 0;
+      const shouldPlayLick =
+        snapshot.phase === 'play' &&
+        state.lickPlan &&
+        Array.isArray(state.lickPlan.notesByBar) &&
+        (state.lickMode === 'lick' || (state.lickMode === 'trading' && isCallTurn));
+
+      if (shouldPlayLick) {
+        const barNotes = state.lickPlan.notesByBar[snapshot.barIndex] || [];
+        for (const note of barNotes) {
+          if (Math.floor(note.beat) === snapshot.beatIndex) {
+            const rawFrac = note.beat - snapshot.beatIndex;
+            const subFrac =
+              Math.abs(rawFrac - 0.5) < 0.05 && swingRatio > 0.5 ? swingRatio : rawFrac;
+            const offsetSec = subFrac * beatSec;
+
+            if (useAudio && !this.muted) {
+              this.playTrumpetNote(
+                note.midi,
+                Math.max(0.18, note.durBeats * beatSec),
+                beatTime + offsetSec,
+              );
+            }
+
+            const noteDelayMs = delayMs + offsetSec * 1000;
+            const lickTimerId = window.setTimeout(() => {
+              if (!state.running) return;
+              if (state.onLickNote) {
+                state.onLickNote(note, snapshot);
+              }
+            }, noteDelayMs);
+            state.visualTimers.push(lickTimerId);
+          }
+        }
+      }
     };
 
     const tickScheduler = () => {

@@ -22,8 +22,18 @@ export const DEFAULT_SETTINGS = {
   step4GuideTones: true,
   step4CountIn: true,
   step4Swing: true,
+  step4Style: 'swing', // 'swing' | 'bossa' | 'ballad' | 'simple'
+  step4Mode: 'jam', // 'jam' | 'lick' | 'trading'
+  step4CompVariation: true,
+  backingPiano: true,
+  backingBass: true,
+  backingDrums: true,
+  step4LickByProg: {},
   step4ProgressionId: 'bb-251',
 };
+
+const VALID_STEP4_STYLES = new Set(['swing', 'bossa', 'ballad', 'simple']);
+const VALID_STEP4_MODES = new Set(['jam', 'lick', 'trading']);
 
 function getStorage() {
   try {
@@ -43,9 +53,28 @@ export function loadSettings() {
     const raw = storage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
+    const migratedStyle = VALID_STEP4_STYLES.has(parsed.step4Style)
+      ? parsed.step4Style
+      : parsed.step4Swing === false
+        ? 'simple'
+        : DEFAULT_SETTINGS.step4Style;
+    const validMode = VALID_STEP4_MODES.has(parsed.step4Mode)
+      ? parsed.step4Mode
+      : DEFAULT_SETTINGS.step4Mode;
+    const lickMap =
+      parsed.step4LickByProg &&
+      typeof parsed.step4LickByProg === 'object' &&
+      !Array.isArray(parsed.step4LickByProg)
+        ? { ...parsed.step4LickByProg }
+        : {};
+
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      step4Style: migratedStyle,
+      step4Swing: migratedStyle === 'swing',
+      step4Mode: validMode,
+      step4LickByProg: lickMap,
       octaveOffset: Number(parsed.octaveOffset) === 1 ? 1 : 0,
       qualities:
         Array.isArray(parsed.qualities) && parsed.qualities.length > 0
@@ -171,29 +200,25 @@ export function getLocalDateKey(date = new Date()) {
 
 export function loadDailyProgress() {
   const storage = getStorage();
-  if (!storage) return { byDate: {} };
+  if (!storage) return { byDate: {}, courseCompletedByDate: {} };
   try {
     const raw = storage.getItem(DAILY_STORAGE_KEY);
-    if (!raw) return { byDate: {} };
+    if (!raw) return { byDate: {}, courseCompletedByDate: {} };
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && parsed.byDate && typeof parsed.byDate === 'object') {
-      return { byDate: { ...parsed.byDate } };
+      const courseMap =
+        parsed.courseCompletedByDate && typeof parsed.courseCompletedByDate === 'object'
+          ? { ...parsed.courseCompletedByDate }
+          : {};
+      return { byDate: { ...parsed.byDate }, courseCompletedByDate: courseMap };
     }
   } catch (_) {
     // Ignore parse errors
   }
-  return { byDate: {} };
+  return { byDate: {}, courseCompletedByDate: {} };
 }
 
-export function recordDailyProgress(dailyData, points = 1, date = new Date()) {
-  const key = getLocalDateKey(date);
-  const prevByDate = (dailyData && dailyData.byDate) || {};
-  const nextByDate = {
-    ...prevByDate,
-    [key]: (Number(prevByDate[key]) || 0) + Math.max(0, Number(points) || 0),
-  };
-
-  // Prune entries older than 90 days to keep storage tidy
+function pruneAndSaveDaily(nextByDate, nextCourseMap, date = new Date()) {
   const cutoff = new Date(date);
   cutoff.setDate(cutoff.getDate() - 90);
   const cutoffKey = getLocalDateKey(cutoff);
@@ -202,8 +227,13 @@ export function recordDailyProgress(dailyData, points = 1, date = new Date()) {
       delete nextByDate[k];
     }
   }
+  for (const k of Object.keys(nextCourseMap)) {
+    if (k < cutoffKey) {
+      delete nextCourseMap[k];
+    }
+  }
 
-  const updated = { byDate: nextByDate };
+  const updated = { byDate: nextByDate, courseCompletedByDate: nextCourseMap };
   const storage = getStorage();
   if (storage) {
     try {
@@ -215,13 +245,37 @@ export function recordDailyProgress(dailyData, points = 1, date = new Date()) {
   return updated;
 }
 
+export function recordDailyProgress(dailyData, points = 1, date = new Date()) {
+  const key = getLocalDateKey(date);
+  const prevByDate = (dailyData && dailyData.byDate) || {};
+  const prevCourseMap = (dailyData && dailyData.courseCompletedByDate) || {};
+  const nextByDate = {
+    ...prevByDate,
+    [key]: (Number(prevByDate[key]) || 0) + Math.max(0, Number(points) || 0),
+  };
+  return pruneAndSaveDaily(nextByDate, { ...prevCourseMap }, date);
+}
+
+export function recordCourseCompleted(dailyData, date = new Date()) {
+  const key = getLocalDateKey(date);
+  const prevByDate = (dailyData && dailyData.byDate) || {};
+  const prevCourseMap = (dailyData && dailyData.courseCompletedByDate) || {};
+  const nextCourseMap = {
+    ...prevCourseMap,
+    [key]: true,
+  };
+  return pruneAndSaveDaily({ ...prevByDate }, nextCourseMap, date);
+}
+
 export function getDailySummary(dailyData, dailyGoal = 20, date = new Date()) {
   const goal = Math.max(1, Number(dailyGoal) || 20);
   const byDate = (dailyData && dailyData.byDate) || {};
+  const courseMap = (dailyData && dailyData.courseCompletedByDate) || {};
   const todayKey = getLocalDateKey(date);
   const todayCount = Number(byDate[todayKey]) || 0;
   const progressPct = Math.min(100, Math.round((todayCount / goal) * 100));
   const goalReached = todayCount >= goal;
+  const courseCompletedToday = Boolean(courseMap[todayKey]);
 
   // Count consecutive days with >= 1 practice point (starting today, or yesterday if today is 0)
   let dayStreak = 0;
@@ -240,5 +294,6 @@ export function getDailySummary(dailyData, dailyGoal = 20, date = new Date()) {
     progressPct,
     goalReached,
     dayStreak,
+    courseCompletedToday,
   };
 }

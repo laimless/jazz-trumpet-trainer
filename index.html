@@ -25,6 +25,10 @@
         </div>
       </div>
       <div class="header-actions">
+        <button id="btn-daily-course" class="course-pill" type="button" aria-label="今日の3分おすすめコース">
+          <span>⚡</span>
+          <span id="course-pill-text">3分</span>
+        </button>
         <button id="btn-daily-goal" class="daily-pill" type="button" aria-label="今日の練習目標">
           <span>🎯</span>
           <span id="daily-goal-text">0/20</span>
@@ -58,6 +62,9 @@
     </nav>
 
     <main class="stage">
+      <!-- Daily 3-minute course progress bar (hidden when inactive) -->
+      <section id="course-banner" class="course-banner hidden" aria-live="polite"></section>
+
       <!-- Mode-specific controls -->
       <section id="mode-subbar" class="mode-subbar"></section>
 
@@ -153,12 +160,38 @@
           <input id="chk-step4-countin" type="checkbox" />
         </label>
         <label class="toggle-row">
-          <span>Step 4: スイング伴奏（ウォーキング＋シンバル）</span>
-          <input id="chk-step4-swing" type="checkbox" />
-        </label>
-        <label class="toggle-row">
           <span>Step 4: ガイドトーン（3・7）連結ヒント</span>
           <input id="chk-step4-guidetones" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>Step 4: 伴奏バリエーション（コンピング揺らぎ）</span>
+          <input id="chk-step4-variation" type="checkbox" />
+        </label>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">Step 4: 伴奏スタイル</div>
+        <div class="option-grid option-grid-4" id="opt-step4-style">
+          <button class="option-chip" data-setting="step4Style" data-value="swing" type="button">🎷<br/>スイング</button>
+          <button class="option-chip" data-setting="step4Style" data-value="bossa" type="button">🌴<br/>ボサノバ</button>
+          <button class="option-chip" data-setting="step4Style" data-value="ballad" type="button">🌙<br/>バラード</button>
+          <button class="option-chip" data-setting="step4Style" data-value="simple" type="button">🥁<br/>シンプル</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">Step 4: パート別ミキサー</div>
+        <label class="toggle-row">
+          <span>🎹 ピアノ（コードコンピング）</span>
+          <input id="chk-backing-piano" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>🎻 ベース（ウォーキング等）</span>
+          <input id="chk-backing-bass" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>🥁 ドラム（シンバル・パーカッション）</span>
+          <input id="chk-backing-drums" type="checkbox" />
         </label>
       </div>
 
@@ -199,6 +232,67 @@
         <button id="btn-summary-explore" class="btn btn-grow" type="button">Step 1 探検へ</button>
         <button id="btn-summary-retry" class="btn btn-primary btn-grow" type="button">もう一度</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Daily 3-Minute Course Modal -->
+  <div id="modal-course" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="今日の3分おすすめコース">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div class="modal-title">⚡ 今日の3分おすすめコース</div>
+        <button class="icon-btn" data-close-modal="modal-course" type="button">✕</button>
+      </div>
+      <div id="course-preview-content"></div>
+      <div class="subbar-row">
+        <button class="btn" data-close-modal="modal-course" type="button">あとで</button>
+        <button id="btn-start-course" class="btn btn-primary btn-grow" type="button">▶ 3分コースをスタート</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Step 4 Backing Mixer Modal -->
+  <div id="modal-backing" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="伴奏スタイルとミキサー">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div class="modal-title">🎛 伴奏スタイル＆ミキサー</div>
+        <button class="icon-btn" data-close-modal="modal-backing" type="button">✕</button>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">伴奏スタイル</div>
+        <div class="option-grid option-grid-2" id="mix-style-grid">
+          <button class="option-chip" data-mix-style="swing" type="button">🎷 ジャズ・スイング<br/><small>ウォーキング＋ライド</small></button>
+          <button class="option-chip" data-mix-style="bossa" type="button">🌴 ボサノバ<br/><small>クラーベ＋シェイカー</small></button>
+          <button class="option-chip" data-mix-style="ballad" type="button">🌙 スロー・バラード<br/><small>ブラシ＋ゆったりコード</small></button>
+          <button class="option-chip" data-mix-style="simple" type="button">🥁 シンプル<br/><small>クリック＋全音符コード</small></button>
+        </div>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">パート別オン／オフ（聴き分け・自立練習）</div>
+        <label class="toggle-row">
+          <span>🎹 ピアノ（コード感を自分で作るならOFF）</span>
+          <input id="chk-mix-piano" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>🎻 ベース（ウォーキングライン）</span>
+          <input id="chk-mix-bass" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>🥁 ドラム（リズム・タイム感）</span>
+          <input id="chk-mix-drums" type="checkbox" />
+        </label>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">演奏オプション</div>
+        <label class="toggle-row">
+          <span>コンピング＆ベースの揺らぎバリエーション</span>
+          <input id="chk-mix-variation" type="checkbox" />
+        </label>
+        <label class="toggle-row">
+          <span>4拍カウントイン</span>
+          <input id="chk-mix-countin" type="checkbox" />
+        </label>
+      </div>
+      <button class="btn btn-primary" data-close-modal="modal-backing" type="button">閉じる</button>
     </div>
   </div>
 

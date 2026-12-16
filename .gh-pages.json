@@ -3,5 +3,5 @@
   "branch": "main",
   "buildCommand": ["node", "scripts/build.mjs"],
   "testCommand": ["node", "--test"],
-  "exclude": [".git", "node_modules", ".DS_Store", "Thumbs.db", "src/index.html"]
+  "exclude": [".git", "node_modules", ".DS_Store", "Thumbs.db"]
 }

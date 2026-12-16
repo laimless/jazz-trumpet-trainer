@@ -1,0 +1,7 @@
+{
+  "repoUrl": "https://github.com/laimless/jazz-trumpet-trainer.git",
+  "branch": "main",
+  "buildCommand": ["node", "scripts/build.mjs"],
+  "testCommand": ["node", "--test"],
+  "exclude": [".git", "node_modules", ".DS_Store", "Thumbs.db", "src/index.html"]
+}

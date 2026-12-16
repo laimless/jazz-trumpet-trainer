@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="B♭トランペット 超入門アドリブ・トレーナー">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#192547" />
+      <stop offset="100%" stop-color="#0b1020" />
+    </linearGradient>
+    <linearGradient id="brassGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="55%" stop-color="#f5b942" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)" />
+  <circle cx="256" cy="256" r="204" fill="none" stroke="url(#brassGrad)" stroke-width="14" stroke-opacity="0.88" />
+  <circle cx="256" cy="256" r="182" fill="none" stroke="#38bdf8" stroke-width="3" stroke-opacity="0.32" />
+
+  <!-- B♭ emblem -->
+  <text x="256" y="168" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="96" font-weight="900" fill="#f8fafc">B&#9837;</text>
+
+  <!-- 3 Trumpet Pistons -->
+  <g transform="translate(0, 12)">
+    <rect x="136" y="214" width="240" height="44" rx="22" fill="#1e293b" stroke="rgba(245,185,66,0.4)" stroke-width="4" />
+    <circle cx="182" cy="236" r="34" fill="url(#brassGrad)" stroke="#fef08a" stroke-width="4" />
+    <circle cx="256" cy="236" r="34" fill="url(#brassGrad)" stroke="#fef08a" stroke-width="4" />
+    <circle cx="330" cy="236" r="34" fill="url(#brassGrad)" stroke="#fef08a" stroke-width="4" />
+    <text x="182" y="248" text-anchor="middle" font-family="system-ui, sans-serif" font-size="32" font-weight="900" fill="#0b1020">1</text>
+    <text x="256" y="248" text-anchor="middle" font-family="system-ui, sans-serif" font-size="32" font-weight="900" fill="#0b1020">2</text>
+    <text x="330" y="248" text-anchor="middle" font-family="system-ui, sans-serif" font-size="32" font-weight="900" fill="#0b1020">3</text>
+  </g>
+
+  <text x="256" y="382" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="42" font-weight="800" fill="#38bdf8" letter-spacing="4">IMPROV</text>
+</svg>
